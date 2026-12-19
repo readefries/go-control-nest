@@ -1,0 +1,27 @@
+{
+  "timezone": "Europe/Amsterdam",
+  "latitude": 52.0,
+  "longitude": 4.3,
+  "project_id": "your-device-access-project-id",
+  "client_id": "your-oauth-client-id.apps.googleusercontent.com",
+  "client_secret": "from-your-client-secret-json",
+  "api_token": "random-string-clients-must-present-as-bearer-token",
+  "device": "optional-sdm-device-id; omit to use the first shared thermostat",
+  "schedules": [
+    { "name": "morning_week", "days": ["mon", "tue", "wed", "thu", "fri"],
+      "time": "06:30", "mode": "heat", "setpoint": 18.5,
+      "enabled": true, "ignore_when_away": true },
+    { "name": "work_week", "days": ["mon", "tue", "wed", "thu", "fri"],
+      "time": "08:00", "mode": "eco",
+      "enabled": true, "ignore_when_away": true },
+    { "name": "evening_week", "days": ["mon", "tue", "wed", "thu", "fri"],
+      "time": "17:00", "mode": "heat", "setpoint": 18.5,
+      "enabled": true, "ignore_when_away": true },
+    { "name": "weekend", "days": ["sat", "sun"],
+      "time": "08:00", "mode": "heat", "setpoint": 18.5,
+      "enabled": true, "ignore_when_away": true },
+    { "name": "night", "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+      "time": "22:00", "mode": "heat", "setpoint": 15.0,
+      "enabled": true, "ignore_when_away": true }
+  ]
+}
