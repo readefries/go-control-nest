@@ -162,6 +162,25 @@ func TestCreateUpdateDelete(t *testing.T) {
 		map[string]any{"name": "nope", "days": []string{"mon"}, "time": "07:00", "mode": "off"}); code != 404 {
 		t.Fatalf("update missing: want 404 got %d", code)
 	}
+	// Rename via PUT: body name differs from path name.
+	code, body = doReq(t, "PUT", api.URL+"/schedules/morning", "tok123",
+		map[string]any{"name": "wake", "days": []string{"mon"}, "time": "06:45",
+			"mode": "heat", "setpoint": 21.0})
+	if code != 200 || body["schedule"].(map[string]any)["name"] != "wake" {
+		t.Fatalf("rename failed: %d %v", code, body)
+	}
+	// Rename onto an existing name -> 400 ("evening" exists at this point).
+	if code, _ := doReq(t, "PUT", api.URL+"/schedules/wake", "tok123",
+		map[string]any{"name": "evening", "days": []string{"mon"}, "time": "07:00",
+			"mode": "heat", "setpoint": 20.0}); code != 400 {
+		t.Fatalf("rename collision: want 400 got %d", code)
+	}
+	// Restore the original name for the later tests sharing this service.
+	if code, _ := doReq(t, "PUT", api.URL+"/schedules/wake", "tok123",
+		map[string]any{"name": "morning", "days": []string{"mon"}, "time": "06:30",
+			"mode": "heat", "setpoint": 20.0}); code != 200 {
+		t.Fatalf("rename back: want 200 got %d", code)
+	}
 	// Delete.
 	if code, _ := doReq(t, "DELETE", api.URL+"/schedules/evening", "tok123", nil); code != 200 {
 		t.Fatalf("delete: want 200 got %d", code)

@@ -288,12 +288,16 @@ func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	old := s.cfg.Schedules[idx]
-	e.Name = name // the name is the identity
+	// The path name is the entry being replaced; the body's name may differ
+	// (rename). It must not collide with another existing entry.
 	names := map[string]bool{}
 	for _, x := range s.cfg.Schedules {
 		if x.Name != name {
 			names[x.Name] = true
 		}
+	}
+	if e.Name == "" {
+		e.Name = name
 	}
 	if err := validateEntry(&e, names); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
@@ -306,6 +310,17 @@ func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		e.IgnoreWhenAway = old.IgnoreWhenAway
 	}
 	s.cfg.Schedules[idx] = e
+	if e.Name != name { // renamed: carry the fired-state over
+		if d, ok := s.fired[name]; ok {
+			s.fired[e.Name] = d
+			delete(s.fired, name)
+		}
+		if t, ok := s.lastFired[name]; ok {
+			s.lastFired[e.Name] = t
+			delete(s.lastFired, name)
+		}
+		s.saveState()
+	}
 	s.saveConfig()
 	writeJSON(w, 200, map[string]any{"ok": true, "schedule": e})
 }
