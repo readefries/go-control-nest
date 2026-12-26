@@ -127,7 +127,7 @@ func (s *SDM) apiRetry(method, path string, body any, retry bool) (map[string]an
 		if e, ok := result["error"].(map[string]any); ok {
 			msg, _ = e["message"].(string)
 		}
-		return nil, &sdmError{fmt.Sprintf("%s %s failed (%d): %s", method, path, resp.StatusCode, msg), resp.StatusCode}
+		return nil, &sdmError{fmt.Sprintf("Google answered %d: %s", resp.StatusCode, msg), resp.StatusCode}
 	}
 	return result, nil
 }

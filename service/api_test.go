@@ -18,6 +18,7 @@ type fakeSDMServer struct {
 	params   []string // of the same commands, as JSON
 	gets     int      // requests for the device
 	broken   bool     // answer those with a 503
+	eco      bool     // as the thermostat has it; switching it to what it is already is refused
 	refuse   bool     // refuse commands, as Google does for a setpoint while in eco
 }
 
@@ -39,10 +40,15 @@ func newFakeSDM(t *testing.T) *fakeSDMServer {
 		if strings.HasSuffix(r.URL.Path, ":executeCommand") {
 			var body map[string]any
 			json.NewDecoder(r.Body).Decode(&body)
-			if f.refuse {
+			ecoOn := body["params"].(map[string]any)["mode"] == "MANUAL_ECO"
+			isEco := strings.HasSuffix(body["command"].(string), "ThermostatEco.SetMode")
+			if f.refuse || isEco && ecoOn == f.eco {
 				w.WriteHeader(400)
 				w.Write([]byte(`{"error":{"code":400,"message":"Command not allowed in current thermostat mode."}}`))
 				return
+			}
+			if isEco {
+				f.eco = ecoOn
 			}
 			f.executed = append(f.executed, body["command"].(string))
 			params, _ := json.Marshal(body["params"])
@@ -62,7 +68,7 @@ func newFakeSDM(t *testing.T) *fakeSDMServer {
 				"sdm.devices.traits.Info":                        map[string]any{"customName": "Living room"},
 				"sdm.devices.traits.Connectivity":                map[string]any{"status": "ONLINE"},
 				"sdm.devices.traits.ThermostatMode":              map[string]any{"mode": "HEAT", "availableModes": []string{"HEAT", "OFF"}},
-				"sdm.devices.traits.ThermostatEco":               map[string]any{"mode": "OFF", "availableModes": []string{"OFF", "MANUAL_ECO"}, "heatCelsius": 16.5},
+				"sdm.devices.traits.ThermostatEco":               map[string]any{"mode": map[bool]string{true: "MANUAL_ECO", false: "OFF"}[f.eco], "availableModes": []string{"OFF", "MANUAL_ECO"}, "heatCelsius": 16.5},
 				"sdm.devices.traits.ThermostatTemperatureSetpoint": map[string]any{"heatCelsius": 19.5},
 				"sdm.devices.traits.Temperature":                 map[string]any{"ambientTemperatureCelsius": 18.2},
 				"sdm.devices.traits.ThermostatHvac":              map[string]any{"status": "HEATING"},
@@ -227,7 +233,6 @@ func TestTickFiresOnce(t *testing.T) {
 		t.Fatalf("want [morning], got %v", fired)
 	}
 	want := []string{"sdm.devices.commands.ThermostatMode.SetMode",
-		"sdm.devices.commands.ThermostatEco.SetMode",
 		"sdm.devices.commands.ThermostatTemperatureSetpoint.SetHeat"}
 	if fmt.Sprint(fake.executed) != fmt.Sprint(want) {
 		t.Fatalf("commands: want %v got %v", want, fake.executed)

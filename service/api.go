@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -32,6 +34,7 @@ type Service struct {
 	snapshotAt time.Time
 	attemptAt  time.Time // last time Google was asked, or zero to ask again right away
 	lastFired map[string]string // name -> RFC3339 of last execute
+	failed    map[string]string // name -> why it failed, until it works or is changed
 	fired     map[string]string // name -> date fired (persisted)
 }
 
@@ -42,6 +45,7 @@ func NewService(configPath, tokensPath, statePath string) (*Service, error) {
 		StatePath:  statePath,
 		mu:         make(chan struct{}, 1),
 		lastFired:  map[string]string{},
+		failed:     map[string]string{},
 	}
 	if err := s.loadConfig(); err != nil {
 		return nil, err
@@ -149,15 +153,26 @@ func (s *Service) applyEntry(e *Entry) error {
 		name   string
 		params map[string]any
 	}
+	// Google refuses to switch eco off when it is off already, so look first. That also lets a
+	// next try get past it when the setpoint after it was refused.
+	dev, err := s.sdm.GetDevice(device)
+	if err != nil {
+		return err
+	}
+	eco, _ := Snapshot(dev)["eco"].(bool)
 	var cmds []cmd
 	switch e.Mode {
 	case "eco":
-		cmds = append(cmds, cmd{"ThermostatEco.SetMode", map[string]any{"mode": "MANUAL_ECO"}})
+		if !eco {
+			cmds = append(cmds, cmd{"ThermostatEco.SetMode", map[string]any{"mode": "MANUAL_ECO"}})
+		}
 	case "off":
 		cmds = append(cmds, cmd{"ThermostatMode.SetMode", map[string]any{"mode": "OFF"}})
 	default:
 		cmds = append(cmds, cmd{"ThermostatMode.SetMode", map[string]any{"mode": googleModes[e.Mode]}})
-		cmds = append(cmds, cmd{"ThermostatEco.SetMode", map[string]any{"mode": "OFF"}})
+		if eco {
+			cmds = append(cmds, cmd{"ThermostatEco.SetMode", map[string]any{"mode": "OFF"}})
+		}
 		if e.Mode == "heat" || e.Mode == "heatcool" {
 			cmds = append(cmds, cmd{"ThermostatTemperatureSetpoint.SetHeat",
 				map[string]any{"heatCelsius": *e.Setpoint}})
@@ -169,7 +184,7 @@ func (s *Service) applyEntry(e *Entry) error {
 	}
 	for _, c := range cmds {
 		if err := s.sdm.Execute(device, c.name, c.params); err != nil {
-			return err
+			return fmt.Errorf("%s: %w", c.name, err)
 		}
 	}
 	unlock := s.lock()
@@ -191,12 +206,14 @@ func (s *Service) tick(now time.Time) []string {
 	var fired []string
 	for _, d := range due {
 		if err := s.applyEntry(d.Entry); err != nil {
+			log.Printf("schedule %s failed: %v", d.Entry.Name, err)
 			unlock := s.lock()
-			s.lastErr = err.Error()
+			s.failed[d.Entry.Name] = err.Error()
 			unlock()
 			continue
 		}
 		unlock := s.lock()
+		delete(s.failed, d.Entry.Name)
 		s.fired[d.Entry.Name] = now.In(s.cfg.loc).Format("2006-01-02")
 		unlock()
 		fired = append(fired, d.Entry.Name)
@@ -245,11 +262,25 @@ func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"ok":         true,
 		"device":     s.device,
-		"lastError":  s.lastErr,
+		"lastError":  s.lastError(),
 		"lastFired":  s.lastFired,
 		"thermostat": s.snapshot,
 		"updated":    updated,
 	})
+}
+
+// lastError is what clients show: trouble reaching Google, or else the schedules that failed.
+// The caller holds the lock.
+func (s *Service) lastError() string {
+	if s.lastErr != "" {
+		return s.lastErr
+	}
+	var failed []string
+	for name, reason := range s.failed {
+		failed = append(failed, "schedule "+name+" failed: "+reason)
+	}
+	sort.Strings(failed)
+	return strings.Join(failed, "; ")
 }
 
 // handleCommand changes one thing about the thermostat right now:
@@ -315,6 +346,7 @@ func (s *Service) handleCommand(w http.ResponseWriter, r *http.Request) {
 	s.attemptAt = time.Time{} // whatever happened, the next look should be a new one
 	unlock()
 	if err != nil {
+		log.Printf("%s failed: %v", command, err)
 		fail(502, err.Error())
 		return
 	}
@@ -399,6 +431,7 @@ func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		e.IgnoreWhenAway = old.IgnoreWhenAway
 	}
 	s.cfg.Schedules[idx] = e
+	delete(s.failed, name)
 	if e.Name != name { // renamed: carry the fired-state over
 		if d, ok := s.fired[name]; ok {
 			s.fired[e.Name] = d
@@ -433,6 +466,7 @@ func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cfg.Schedules = kept
 	delete(s.fired, name)
+	delete(s.failed, name)
 	s.saveConfig()
 	s.saveState()
 	writeJSON(w, 200, map[string]any{"ok": true})

@@ -105,3 +105,45 @@ func TestCommandsRefused(t *testing.T) {
 		t.Errorf("want Google's reason with a 502, got %d %v", code, body)
 	}
 }
+
+func TestFailedScheduleStaysVisible(t *testing.T) {
+	fake := newFakeSDM(t)
+	svc, api := newTestService(t, fake)
+	fake.refuse = true
+	if fired := svc.tick(at(6, 30)); len(fired) != 0 {
+		t.Fatalf("fired %v", fired)
+	}
+	// Good news about the thermostat doesn't hide it.
+	svc.attemptAt = time.Time{}
+	_, body := doReq(t, "GET", api.URL+"/status", "tok123", nil)
+	msg, _ := body["lastError"].(string)
+	if !strings.Contains(msg, "ThermostatMode.SetMode") || !strings.Contains(msg, "not allowed in current") {
+		t.Fatalf("want the command and Google's reason, got %q", msg)
+	}
+	fake.refuse = false
+	if fired := svc.tick(at(6, 31)); len(fired) != 1 {
+		t.Fatalf("not tried again: %v", fired)
+	}
+	_, body = doReq(t, "GET", api.URL+"/status", "tok123", nil)
+	if body["lastError"] != "" {
+		t.Fatalf("still there: %v", body["lastError"])
+	}
+}
+
+func TestHeatScheduleWithAndWithoutEco(t *testing.T) {
+	for _, eco := range []bool{false, true} {
+		fake := newFakeSDM(t)
+		svc, _ := newTestService(t, fake)
+		fake.eco = eco
+		if fired := svc.tick(at(6, 30)); len(fired) != 1 {
+			t.Fatalf("eco %v: fired %v, %v", eco, fired, svc.failed)
+		}
+		want := 2 // mode and setpoint
+		if eco {
+			want = 3
+		}
+		if len(fake.executed) != want || fake.eco || !strings.HasSuffix(fake.executed[want-1], "SetHeat") {
+			t.Fatalf("eco %v: %v", eco, fake.executed)
+		}
+	}
+}
