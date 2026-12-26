@@ -3,10 +3,18 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 )
+
+const (
+	pollInterval = time.Minute     // keeps the snapshot, and so home/away, current
+	statusMaxAge = 3 * time.Second // clients asking at the same moment share one request
+)
+
+var errNoTokens = errors.New("no tokens.json: run nest_auth.py and place the refresh token")
 
 // Service holds the shared state behind the REST API and the scheduler loop.
 type Service struct {
@@ -20,7 +28,9 @@ type Service struct {
 	mu      chan struct{} // simple mutex via channel, or use sync.Mutex below
 	lastErr string
 
-	snapshot  map[string]any
+	snapshot   map[string]any // the last one Google gave, kept when a refresh fails
+	snapshotAt time.Time
+	attemptAt  time.Time // last time Google was asked, or zero to ask again right away
 	lastFired map[string]string // name -> RFC3339 of last execute
 	fired     map[string]string // name -> date fired (persisted)
 }
@@ -74,17 +84,22 @@ func (s *Service) saveState() error {
 
 // --- thermostat ------------------------------------------------------------
 
-func (s *Service) refreshStatus() map[string]any {
+// refreshStatus asks Google for the thermostat, unless it did less than maxAge ago.
+func (s *Service) refreshStatus(maxAge time.Duration) {
 	unlock := s.lock()
 	defer unlock()
+	if time.Since(s.attemptAt) < maxAge {
+		return
+	}
+	s.attemptAt = time.Now()
 	if s.sdm == nil {
-		s.lastErr = "no tokens.json: run nest_auth.py and place the refresh token"
-		return nil
+		s.lastErr = errNoTokens.Error()
+		return
 	}
 	device, err := s.deviceName()
 	if err != nil {
 		s.lastErr = err.Error()
-		return nil
+		return
 	}
 	dev, err := s.sdm.GetDevice(device)
 	if err != nil {
@@ -92,11 +107,11 @@ func (s *Service) refreshStatus() map[string]any {
 		if se, ok := err.(*sdmError); ok && (se.status == 401 || strings.Contains(se.msg, "invalid_grant")) {
 			s.lastErr = "Google rejected the refresh token (invalid_grant): re-run nest_auth.py and update tokens.json"
 		}
-		return nil
+		return
 	}
 	s.snapshot = Snapshot(dev)
+	s.snapshotAt = time.Now()
 	s.lastErr = ""
-	return s.snapshot
 }
 
 func (s *Service) deviceName() (string, error) {
@@ -121,6 +136,8 @@ func (s *Service) isAway() bool {
 	return away == "AWAY"
 }
 
+var googleModes = map[string]string{"heat": "HEAT", "cool": "COOL", "heatcool": "HEATCOOL", "off": "OFF"}
+
 // applyEntry executes one schedule entry against the thermostat. Mode first:
 // the API refuses a setpoint while off or in eco.
 func (s *Service) applyEntry(e *Entry) error {
@@ -139,8 +156,7 @@ func (s *Service) applyEntry(e *Entry) error {
 	case "off":
 		cmds = append(cmds, cmd{"ThermostatMode.SetMode", map[string]any{"mode": "OFF"}})
 	default:
-		gmode := map[string]string{"heat": "HEAT", "cool": "COOL", "heatcool": "HEATCOOL"}[e.Mode]
-		cmds = append(cmds, cmd{"ThermostatMode.SetMode", map[string]any{"mode": gmode}})
+		cmds = append(cmds, cmd{"ThermostatMode.SetMode", map[string]any{"mode": googleModes[e.Mode]}})
 		cmds = append(cmds, cmd{"ThermostatEco.SetMode", map[string]any{"mode": "OFF"}})
 		if e.Mode == "heat" || e.Mode == "heatcool" {
 			cmds = append(cmds, cmd{"ThermostatTemperatureSetpoint.SetHeat",
@@ -164,9 +180,7 @@ func (s *Service) applyEntry(e *Entry) error {
 
 // tick is one scheduler pass; returns the names fired.
 func (s *Service) tick(now time.Time) []string {
-	if s.snapshot == nil {
-		s.refreshStatus()
-	}
+	s.refreshStatus(pollInterval)
 	unlock := s.lock()
 	firedCopy := map[string]string{}
 	for k, v := range s.fired {
@@ -189,7 +203,7 @@ func (s *Service) tick(now time.Time) []string {
 	}
 	if len(fired) > 0 {
 		s.saveState()
-		s.refreshStatus()
+		s.refreshStatus(0)
 	}
 	return fired
 }
@@ -199,6 +213,7 @@ func (s *Service) tick(now time.Time) []string {
 func (s *Service) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", s.handleStatus)
+	mux.HandleFunc("POST /thermostat", s.handleCommand)
 	mux.HandleFunc("GET /schedules", s.handleList)
 	mux.HandleFunc("POST /schedules", s.handleCreate)
 	mux.HandleFunc("PUT /schedules/{name}", s.handleUpdate)
@@ -220,16 +235,90 @@ func (s *Service) handler() http.Handler {
 }
 
 func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
-	snap := s.refreshStatus()
+	s.refreshStatus(statusMaxAge)
 	unlock := s.lock()
 	defer unlock()
+	var updated any
+	if !s.snapshotAt.IsZero() {
+		updated = s.snapshotAt.UTC().Format(time.RFC3339)
+	}
 	writeJSON(w, 200, map[string]any{
 		"ok":         true,
 		"device":     s.device,
 		"lastError":  s.lastErr,
 		"lastFired":  s.lastFired,
-		"thermostat": snap,
+		"thermostat": s.snapshot,
+		"updated":    updated,
 	})
+}
+
+// handleCommand changes one thing about the thermostat right now:
+// {"setpoint": 20.5}, {"mode": "heat"} or {"eco": true}.
+func (s *Service) handleCommand(w http.ResponseWriter, r *http.Request) {
+	fail := func(code int, msg string) {
+		writeJSON(w, code, map[string]any{"ok": false, "error": msg})
+	}
+	var c struct {
+		Setpoint *float64 `json:"setpoint"`
+		Mode     *string  `json:"mode"`
+		Eco      *bool    `json:"eco"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		fail(400, "invalid JSON: "+err.Error())
+		return
+	}
+	var command string
+	params := map[string]any{}
+	given := 0
+	if c.Setpoint != nil {
+		given++
+		if *c.Setpoint < setpointMin || *c.Setpoint > setpointMax {
+			fail(400, fmt.Sprintf("setpoint must be %g..%g", setpointMin, setpointMax))
+			return
+		}
+		command, params["heatCelsius"] = "ThermostatTemperatureSetpoint.SetHeat", *c.Setpoint
+	}
+	if c.Mode != nil {
+		given++
+		mode, ok := googleModes[*c.Mode]
+		if !ok {
+			fail(400, "mode must be heat, cool, heatcool or off")
+			return
+		}
+		command, params["mode"] = "ThermostatMode.SetMode", mode
+	}
+	if c.Eco != nil {
+		given++
+		mode := "OFF"
+		if *c.Eco {
+			mode = "MANUAL_ECO"
+		}
+		command, params["mode"] = "ThermostatEco.SetMode", mode
+	}
+	if given != 1 {
+		fail(400, "give exactly one of setpoint, mode and eco")
+		return
+	}
+	if s.sdm == nil {
+		fail(503, errNoTokens.Error())
+		return
+	}
+	unlock := s.lock()
+	device, err := s.deviceName()
+	unlock()
+	if err == nil {
+		err = s.sdm.Execute(device, command, params)
+	}
+	unlock = s.lock()
+	s.attemptAt = time.Time{} // whatever happened, the next look should be a new one
+	unlock()
+	if err != nil {
+		fail(502, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {

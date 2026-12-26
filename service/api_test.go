@@ -15,6 +15,10 @@ import (
 type fakeSDMServer struct {
 	*httptest.Server
 	executed []string
+	params   []string // of the same commands, as JSON
+	gets     int      // requests for the device
+	broken   bool     // answer those with a 503
+	refuse   bool     // refuse commands, as Google does for a setpoint while in eco
 }
 
 func newFakeSDM(t *testing.T) *fakeSDMServer {
@@ -35,17 +39,30 @@ func newFakeSDM(t *testing.T) *fakeSDMServer {
 		if strings.HasSuffix(r.URL.Path, ":executeCommand") {
 			var body map[string]any
 			json.NewDecoder(r.Body).Decode(&body)
+			if f.refuse {
+				w.WriteHeader(400)
+				w.Write([]byte(`{"error":{"code":400,"message":"Command not allowed in current thermostat mode."}}`))
+				return
+			}
 			f.executed = append(f.executed, body["command"].(string))
+			params, _ := json.Marshal(body["params"])
+			f.params = append(f.params, string(params))
 			json.NewEncoder(w).Encode(map[string]any{"results": map[string]any{}})
 			return
 		}
+		f.gets++
+		if f.broken {
+			w.WriteHeader(503)
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{
-			"name": "enterprises/proj/devices/abc",
+			"name":            "enterprises/proj/devices/abc",
+			"parentRelations": []any{map[string]any{"displayName": "Downstairs"}},
 			"traits": map[string]any{
 				"sdm.devices.traits.Info":                        map[string]any{"customName": "Living room"},
 				"sdm.devices.traits.Connectivity":                map[string]any{"status": "ONLINE"},
-				"sdm.devices.traits.ThermostatMode":              map[string]any{"mode": "HEAT"},
-				"sdm.devices.traits.ThermostatEco":               map[string]any{"mode": "OFF"},
+				"sdm.devices.traits.ThermostatMode":              map[string]any{"mode": "HEAT", "availableModes": []string{"HEAT", "OFF"}},
+				"sdm.devices.traits.ThermostatEco":               map[string]any{"mode": "OFF", "availableModes": []string{"OFF", "MANUAL_ECO"}, "heatCelsius": 16.5},
 				"sdm.devices.traits.ThermostatTemperatureSetpoint": map[string]any{"heatCelsius": 19.5},
 				"sdm.devices.traits.Temperature":                 map[string]any{"ambientTemperatureCelsius": 18.2},
 				"sdm.devices.traits.ThermostatHvac":              map[string]any{"status": "HEATING"},

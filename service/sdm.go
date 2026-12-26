@@ -187,8 +187,37 @@ func Snapshot(device map[string]any) map[string]any {
 	eco := tr("ThermostatEco")
 	setpoint := tr("ThermostatTemperatureSetpoint")
 	away := tr("HomeAway")
+	// The room the thermostat is in: the first parent that has a name.
+	room := ""
+	parents, _ := device["parentRelations"].([]any)
+	for _, p := range parents {
+		parent, _ := p.(map[string]any)
+		if name, _ := parent["displayName"].(string); name != "" && room == "" {
+			room = name
+		}
+	}
+	name, _ := tr("Info")["customName"].(string)
+	if name == "" {
+		name = room
+	}
+	if name == "" {
+		name = "Thermostat"
+	}
+	ecoAvailable := false
+	ecoModes, _ := eco["availableModes"].([]any)
+	for _, m := range ecoModes {
+		ecoAvailable = ecoAvailable || m == "MANUAL_ECO"
+	}
+	availableModes, _ := mode["availableModes"].([]any)
+	if availableModes == nil {
+		availableModes = []any{}
+	}
 	out := map[string]any{
-		"name":       tr("Info")["customName"],
+		"name":           name,
+		"room":           room,
+		"availableModes": availableModes,
+		"ecoAvailable":   ecoAvailable,
+		"ecoHeatCelsius": eco["heatCelsius"],
 		"online":     tr("Connectivity")["status"] == "ONLINE",
 		"mode":       mode["mode"],
 		"eco":        eco["mode"] == "MANUAL_ECO",
@@ -202,9 +231,6 @@ func Snapshot(device map[string]any) map[string]any {
 		out["away"] = a
 	} else {
 		out["away"] = nil
-	}
-	if n, ok := device["name"].(string); ok && out["name"] == nil {
-		out["name"] = n
 	}
 	return out
 }

@@ -4,9 +4,10 @@ Heating schedules for the Google Nest thermostat, executed on the router.
 Google's Smart Device Management API has no schedule support, so a small Go
 daemon runs as a container on the RB5009, holds the OAuth refresh token, and
 applies the schedules to the thermostat through the API. The Sailfish OS app
-([sfos-control-nest](../sfos-control-nest), Schedules page) and a desktop build
-of the same app edit the schedules over the daemon's REST API, which Caddy on
-the router exposes as HTTPS on the LAN; `curl` works too.
+([sfos-control-nest](../sfos-control-nest)) shows and controls the thermostat and
+edits the schedules over the daemon's REST API, so only the daemon talks to Google.
+Caddy exposes it as HTTPS to the LAN and to known client certificates; `curl` works
+too.
 See [PLAN.md](PLAN.md) for the design and the challenges.
 
 ## Layout
@@ -39,7 +40,12 @@ container image is `scratch` — nothing to patch, ~8 MB.
 
 ## REST API (plain HTTP on the container; Caddy terminates TLS on the LAN)
 
-- `GET /status` — thermostat snapshot, last fired entries, last error.
+- `GET /status` — thermostat snapshot and when it was taken (`updated`), last fired
+  entries, last error. Google is asked once a minute, and when a client asks; if that
+  fails, the last snapshot stays, next to the error.
+- `POST /thermostat` — change one thing now: `{"setpoint": 20.5}`,
+  `{"mode": "heat"}` (or `off`, `cool`, `heatcool`) or `{"eco": true}`. 502 with
+  Google's reason when it refuses, e.g. a setpoint while in eco.
 - `GET /schedules` — all entries.
 - `POST /schedules` — create (validated server-side, 400 on invalid).
 - `PUT /schedules/<name>` — replace one entry (per-entry, so phone and laptop
