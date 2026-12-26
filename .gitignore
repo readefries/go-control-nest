@@ -1,1 +1,3 @@
 container/ctx/
+.env.secrets
+.gdm-auth/
