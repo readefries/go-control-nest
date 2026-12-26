@@ -4,7 +4,7 @@ Heating schedules for the Google Nest thermostat, executed on the router.
 Google's Smart Device Management API has no schedule support, so a small Go
 daemon runs as a container on the RB5009, holds the OAuth refresh token, and
 applies the schedules to the thermostat through the API. The Sailfish OS app
-([sfos-control-nest](../sfos-control-nest)) shows and controls the thermostat and
+([sfos-control-nest](https://github.com/readefries/sfos-control-nest)) shows and controls the thermostat and
 edits the schedules over the daemon's REST API, so only the daemon talks to Google.
 Caddy exposes it as HTTPS to the LAN and to known client certificates; `curl` works
 too.
