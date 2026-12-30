@@ -28,13 +28,13 @@ func at(h, m int) time.Time {
 }
 
 func TestNotBeforeTime(t *testing.T) {
-	if got := dueEntries(testConfig(), at(6, 29), nil, catchupWindow, false); len(got) != 0 {
+	if got := dueEntries(testConfig(), at(6, 29), nil, catchupWindow, false, nil); len(got) != 0 {
 		t.Fatalf("fired early: %v", got)
 	}
 }
 
 func TestFiresAtTime(t *testing.T) {
-	got := dueEntries(testConfig(), at(6, 30), nil, catchupWindow, false)
+	got := dueEntries(testConfig(), at(6, 30), nil, catchupWindow, false, nil)
 	if len(got) != 1 || got[0].Entry.Name != "morning" {
 		t.Fatalf("want morning, got %v", got)
 	}
@@ -42,23 +42,23 @@ func TestFiresAtTime(t *testing.T) {
 
 func TestFireOncePerDay(t *testing.T) {
 	fired := map[string]string{"morning": "2026-01-12"}
-	if got := dueEntries(testConfig(), at(7, 0), fired, catchupWindow, false); len(got) != 0 {
+	if got := dueEntries(testConfig(), at(7, 0), fired, catchupWindow, false, nil); len(got) != 0 {
 		t.Fatalf("fired twice: %v", got)
 	}
 }
 
 func TestCatchupWindow(t *testing.T) {
-	if got := dueEntries(testConfig(), at(6, 50), nil, 30*time.Minute, false); len(got) != 1 {
+	if got := dueEntries(testConfig(), at(6, 50), nil, 30*time.Minute, false, nil); len(got) != 1 {
 		t.Fatalf("catch-up should fire at +20min, got %v", got)
 	}
-	if got := dueEntries(testConfig(), at(7, 31), nil, 30*time.Minute, false); len(got) != 0 {
+	if got := dueEntries(testConfig(), at(7, 31), nil, 30*time.Minute, false, nil); len(got) != 0 {
 		t.Fatalf("beyond catch-up should not fire, got %v", got)
 	}
 }
 
 func TestWrongWeekday(t *testing.T) {
 	tue := at(7, 0).Add(24 * time.Hour)
-	if got := dueEntries(testConfig(), tue, nil, catchupWindow, false); len(got) != 0 {
+	if got := dueEntries(testConfig(), tue, nil, catchupWindow, false, nil); len(got) != 0 {
 		t.Fatalf("fired on wrong day: %v", got)
 	}
 }
@@ -67,19 +67,19 @@ func TestDisabledNeverFires(t *testing.T) {
 	c := testConfig()
 	f := false
 	c.Schedules[0].Enabled = &f
-	if got := dueEntries(c, at(6, 30), nil, catchupWindow, false); len(got) != 0 {
+	if got := dueEntries(c, at(6, 30), nil, catchupWindow, false, nil); len(got) != 0 {
 		t.Fatalf("disabled entry fired: %v", got)
 	}
 }
 
 func TestAwaySkipsByDefault(t *testing.T) {
-	if got := dueEntries(testConfig(), at(6, 30), nil, catchupWindow, true); len(got) != 0 {
+	if got := dueEntries(testConfig(), at(6, 30), nil, catchupWindow, true, nil); len(got) != 0 {
 		t.Fatalf("fired while away: %v", got)
 	}
 	c := testConfig()
 	f := false
 	c.Schedules[0].IgnoreWhenAway = &f
-	if got := dueEntries(c, at(6, 30), nil, catchupWindow, true); len(got) != 1 {
+	if got := dueEntries(c, at(6, 30), nil, catchupWindow, true, nil); len(got) != 1 {
 		t.Fatalf("ignore_when_away=false should fire while away, got %v", got)
 	}
 }
@@ -92,10 +92,10 @@ func TestSunEntry(t *testing.T) {
 		t.Fatal("no sunrise computed")
 	}
 	fireAt := sunset.Add(30 * time.Minute)
-	if got := dueEntries(c, fireAt.Add(-time.Minute), nil, catchupWindow, false); len(got) != 0 {
+	if got := dueEntries(c, fireAt.Add(-time.Minute), nil, catchupWindow, false, nil); len(got) != 0 {
 		t.Fatal("fired before sunset+30")
 	}
-	if got := dueEntries(c, fireAt, nil, catchupWindow, false); len(got) != 1 {
+	if got := dueEntries(c, fireAt, nil, catchupWindow, false, nil); len(got) != 1 {
 		t.Fatal("did not fire at sunset+30")
 	}
 }
@@ -105,7 +105,7 @@ func TestChronologicalOrder(t *testing.T) {
 	c.Schedules = append(c.Schedules, Entry{
 		Name: "late", Days: []string{"mon"}, Time: "18:00", Mode: "off",
 	})
-	got := dueEntries(c, at(19, 0), nil, 1000*time.Minute, false)
+	got := dueEntries(c, at(19, 0), nil, 1000*time.Minute, false, nil)
 	if len(got) != 2 || got[0].Entry.Name != "morning" || got[1].Entry.Name != "late" {
 		t.Fatalf("want [morning late], got %v", got)
 	}

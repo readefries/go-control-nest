@@ -19,6 +19,7 @@ const (
 	defaultState  = "/config/state.json"
 	defaultBind   = "0.0.0.0"
 	defaultPort   = "8080"
+	defaultWeather = "https://api.open-meteo.com/v1/forecast"
 
 	tickInterval  = 30 * time.Second
 	catchupWindow = 30 * time.Minute
@@ -96,6 +97,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+
+	svc.weatherURL = env("NESTSCHEDULES_WEATHER", defaultWeather)
 
 	// Scheduler loop.
 	stop := make(chan struct{})

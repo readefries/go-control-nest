@@ -34,11 +34,14 @@ type Entry struct {
 	CoolSetpoint   *float64 `json:"cool_setpoint,omitempty"`
 	Enabled        *bool    `json:"enabled,omitempty"`
 	IgnoreWhenAway *bool    `json:"ignore_when_away,omitempty"`
+	Preheat        *bool    `json:"preheat,omitempty"` // heat only: Time is when it should be warm
 	Device         string   `json:"device,omitempty"`
 }
 
 func (e *Entry) enabled() bool          { return e.Enabled == nil || *e.Enabled }
 func (e *Entry) ignoreWhenAway() bool  { return e.IgnoreWhenAway == nil || *e.IgnoreWhenAway }
+
+func (e *Entry) preheat() bool         { return e.Preheat != nil && *e.Preheat && e.Mode == "heat" }
 
 // Config is config.json on the container's config mount.
 type Config struct {
@@ -115,6 +118,9 @@ func validateEntry(e *Entry, existing map[string]bool) error {
 		}
 		return nil
 	}
+	if e.Preheat != nil && *e.Preheat && e.Mode != "heat" {
+		return fail("preheat needs mode heat")
+	}
 	switch e.Mode {
 	case "heat":
 		if err := checkSP("setpoint", e.Setpoint); err != nil {
@@ -188,16 +194,39 @@ func (e *Entry) fireTime(date time.Time, c *Config) (time.Time, bool) {
 	return base.Add(time.Duration(off) * time.Minute), true
 }
 
+// startTime returns when to start for an entry that should be warm at warmAt. It doesn't start
+// before the entry ahead of it, which would otherwise undo the preheating.
+func (e *Entry) startTime(warmAt time.Time, c *Config, lead func(*Entry) time.Duration) time.Time {
+	if lead == nil || !e.preheat() {
+		return warmAt
+	}
+	start := warmAt.Add(-lead(e))
+	for i := range c.Schedules {
+		other := &c.Schedules[i]
+		if other.Name == e.Name || !other.enabled() {
+			continue
+		}
+		for d := -1; d <= 0; d++ {
+			t, ok := other.fireTime(warmAt.In(c.loc).AddDate(0, 0, d), c)
+			if ok && t.After(start) && t.Before(warmAt) {
+				start = t
+			}
+		}
+	}
+	return start
+}
+
 type due struct {
-	Entry   *Entry
-	FireAt  time.Time
+	Entry  *Entry
+	FireAt time.Time // the time in the schedule; a preheated entry starts before it
+	Date   string    // the day it is for, which a preheated entry may start ahead of
 }
 
 // dueEntries returns the enabled entries that should fire at now, given what
 // already fired (name -> ISO date), within the catch-up window after their
-// time, in chronological order.
-func dueEntries(c *Config, now time.Time, fired map[string]string, catchup time.Duration, away bool) []due {
-	today := now.In(c.loc).Format("2006-01-02")
+// time, in chronological order. lead says how early a preheated entry starts; nil is never early.
+func dueEntries(c *Config, now time.Time, fired map[string]string, catchup time.Duration, away bool,
+	lead func(*Entry) time.Duration) []due {
 	now = now.In(c.loc)
 	var out []due
 	for i := range c.Schedules {
@@ -208,17 +237,19 @@ func dueEntries(c *Config, now time.Time, fired map[string]string, catchup time.
 		if away && e.ignoreWhenAway() {
 			continue
 		}
-		fireAt, ok := e.fireTime(now, c)
-		if !ok || now.Before(fireAt) {
-			continue
+		// Tomorrow's too: preheating for just after midnight starts today.
+		for d := 0; d <= 1; d++ {
+			day := now.AddDate(0, 0, d)
+			date := day.Format("2006-01-02")
+			fireAt, ok := e.fireTime(day, c)
+			if !ok || fired[e.Name] == date || now.After(fireAt.Add(catchup)) {
+				continue
+			}
+			if now.Before(e.startTime(fireAt, c, lead)) {
+				continue
+			}
+			out = append(out, due{Entry: e, FireAt: fireAt, Date: date})
 		}
-		if fired[e.Name] == today {
-			continue
-		}
-		if now.After(fireAt.Add(catchup)) {
-			continue
-		}
-		out = append(out, due{Entry: e, FireAt: fireAt})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].FireAt.Before(out[j].FireAt) })
 	return out

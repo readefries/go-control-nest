@@ -36,6 +36,15 @@ type Service struct {
 	lastFired map[string]string // name -> RFC3339 of last execute
 	failed    map[string]string // name -> why it failed, until it works or is changed
 	fired     map[string]string // name -> date fired (persisted)
+
+	// Preheating, see preheat.go.
+	runs        []Run // persisted
+	recorder    recorder
+	recordedAt  time.Time // snapshotAt of the last snapshot recorded
+	weatherURL  string    // empty: don't ask
+	outside     *float64
+	outsideAt   time.Time
+	outsideNext time.Time // when to ask again
 }
 
 func NewService(configPath, tokensPath, statePath string) (*Service, error) {
@@ -53,6 +62,7 @@ func NewService(configPath, tokensPath, statePath string) (*Service, error) {
 	if err := s.loadState(); err != nil {
 		return nil, err
 	}
+	s.loadRuns()
 	tokens := map[string]string{}
 	if raw, err := readJSON(s.TokensPath, &tokens); err != nil {
 		return nil, errors.New("tokens.json: " + err.Error())
@@ -196,13 +206,16 @@ func (s *Service) applyEntry(e *Entry) error {
 // tick is one scheduler pass; returns the names fired.
 func (s *Service) tick(now time.Time) []string {
 	s.refreshStatus(pollInterval)
+	s.refreshOutside()
+	s.record(now)
 	unlock := s.lock()
+	lead := s.leadFunc()
 	firedCopy := map[string]string{}
 	for k, v := range s.fired {
 		firedCopy[k] = v
 	}
 	unlock()
-	due := dueEntries(s.cfg, now, firedCopy, catchupWindow, s.isAway())
+	due := dueEntries(s.cfg, now, firedCopy, catchupWindow, s.isAway(), lead)
 	var fired []string
 	for _, d := range due {
 		if err := s.applyEntry(d.Entry); err != nil {
@@ -214,8 +227,11 @@ func (s *Service) tick(now time.Time) []string {
 		}
 		unlock := s.lock()
 		delete(s.failed, d.Entry.Name)
-		s.fired[d.Entry.Name] = now.In(s.cfg.loc).Format("2006-01-02")
+		s.fired[d.Entry.Name] = d.Date
 		unlock()
+		if early := d.FireAt.Sub(now); early > 0 {
+			log.Printf("schedule %s started %.0f min early to preheat", d.Entry.Name, early.Minutes())
+		}
 		fired = append(fired, d.Entry.Name)
 	}
 	if len(fired) > 0 {
@@ -230,6 +246,7 @@ func (s *Service) tick(now time.Time) []string {
 func (s *Service) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", s.handleStatus)
+	mux.HandleFunc("GET /heating", s.handleHeating)
 	mux.HandleFunc("POST /thermostat", s.handleCommand)
 	mux.HandleFunc("GET /schedules", s.handleList)
 	mux.HandleFunc("POST /schedules", s.handleCreate)
@@ -429,6 +446,9 @@ func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if e.IgnoreWhenAway == nil {
 		e.IgnoreWhenAway = old.IgnoreWhenAway
+	}
+	if e.Preheat == nil && e.Mode == "heat" { // clients that don't know it leave it out
+		e.Preheat = old.Preheat
 	}
 	s.cfg.Schedules[idx] = e
 	delete(s.failed, name)

@@ -14,7 +14,7 @@ See [PLAN.md](PLAN.md) for the design and the challenges.
 
 | Path | What |
 |------|------|
-| `service/` | The Go daemon (stdlib only): `main.go` wiring + scheduler loop, `scheduler.go` model/validation/fire-once, `sun.go` NOAA sunrise/sunset, `sdm.go` Google SDM client, `api.go` REST API. Tests: `go test .` |
+| `service/` | The Go daemon (stdlib only): `main.go` wiring + scheduler loop, `scheduler.go` model/validation/fire-once, `preheat.go` learning when to start, `sun.go` NOAA sunrise/sunset, `sdm.go` Google SDM client, `api.go` REST API. Tests: `go test .` |
 | `schedules.example.json` | Config template (schedules, timezone, credentials). |
 | `container/` | `Containerfile` (scratch image with the static arm64 binary), `build.sh` (tests + cross-build in the `sailfish-sdk` distrobox, then `podman build`; `push` publishes). |
 
@@ -35,6 +35,15 @@ container image is `scratch` — nothing to patch, ~8 MB.
   (via the Eco trait), `off`. Mode is set before the setpoint, because the API
   refuses a setpoint while off or in eco.
 - Entries skip when the home is Away unless `ignore_when_away: false`.
+- `"preheat": true` on a `heat` entry makes its time the moment the room should be **warm**.
+  The daemon records how long each heating run takes (room temperature at the start and
+  end, target, outside temperature; the last 60 are kept in `heating.json` next to
+  `state.json`) and starts that much early, at most 5 hours and never before the entry
+  ahead of it. Runs that were cut short count too, by how far they got. Until there are
+  enough runs it leans on a built-in guess. It doesn't preheat while Away (as above).
+- The outside temperature comes from [Open-Meteo](https://open-meteo.com), every half
+  hour: that sends it the config's coordinates, rounded to two decimals. Set
+  `NESTSCHEDULES_WEATHER` to use another server with the same API.
 - Manual changes from the Google Home app or the phone hold until the next
   scheduled event (fire-once semantics, like the light schedules in homelab).
 
@@ -43,6 +52,9 @@ container image is `scratch` — nothing to patch, ~8 MB.
 - `GET /status` — thermostat snapshot and when it was taken (`updated`), last fired
   entries, last error. Google is asked once a minute, and when a client asks; if that
   fails, the last snapshot stays, next to the error.
+- `GET /heating` — what preheating goes by: the recorded runs, minutes per degree at the
+  current outside temperature, and when each preheated entry would start if the room
+  stayed as it is now.
 - `POST /thermostat` — change one thing now: `{"setpoint": 20.5}`,
   `{"mode": "heat"}` (or `off`, `cool`, `heatcool`) or `{"eco": true}`. 502 with
   Google's reason when it refuses, e.g. a setpoint while in eco.
